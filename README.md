@@ -1,72 +1,180 @@
-# SEIS732-data-product
-1.  Title: 
-Hospital Readmission Drivers and Care Outcomes in Diabetic Patients
+# Hospital Readmission Drivers in Diabetic Patients
 
-3. Audience and need 
-Audience: Hospital administrators, clinical directors, and healthcare quality assurance teams.
+**SEIS 732 – Data Warehousing | University of St. Thomas**
 
-Need: They need to evaluate how patient demographics, hospital stay durations, medication regimens (e.g., insulin, metformin), and lab procedures correlate with hospital readmission rates for diabetic patients.
+A BigQuery data product that helps hospital administrators see how **length of stay** and **medication volume** relate to **readmission** for diabetic patients. The pipeline moves raw encounter data through a cleaned star schema into a serving view built for analysis and dashboards.
 
-Impact: If the data product is useful, administrators can identify clinical pathways that require intervention (e.g., better discharge planning for patients with specific HbA1c results or frequent medication adjustments) to reduce costly hospital readmissions and improve patient care outcomes.
+---
 
-3. Proposed analytical product and questions 
-The product will be an interactive clinical dashboard allowing healthcare administrators to analyze patient readmission risks based on treatment variables, demographics, and hospital resource utilization.
+## Table of Contents
 
-Questions it should answer:
+- [Business Context](#business-context)
+- [Data Source](#data-source)
+- [Architecture](#architecture)
+- [Data Model](#data-model)
+- [Repository Structure](#repository-structure)
+- [Getting Started](#getting-started)
+- [Data Quality & Validation](#data-quality--validation)
+- [Key Findings](#key-findings)
+- [Limitations & Future Work](#limitations--future-work)
+- [Documentation](#documentation)
+- [Author & Acknowledgments](#author--acknowledgments)
 
-How does the length of a hospital stay (time_in_hospital) and the volume of administered treatments (num_medications, num_procedures) correlate with a patient's likelihood of being readmitted?
+---
 
-Do patients who experience a change in diabetic medications (change flag) during their stay have a demonstrably higher or lower readmission rate compared to those on a steady regimen?
+## Business Context
 
-How do primary diagnoses (diag_1) and HbA1c test results (A1Cresult) impact the urgency of hospital readmission (e.g., <30 days vs. >30 days)?
+**Audience:** Hospital administrators, clinical directors, and healthcare quality assurance teams.
 
-4. Source identification and access 
-Source dataset name: diabetic_data.csv (Clinical dataset capturing hospital encounters, procedures, and medication tracking for diabetic patients).
+**Need:** Understand how patient demographics, hospital stay duration, medications, and lab procedures relate to readmission, so that costly readmissions can be reduced through better discharge planning and intervention.
 
-Format and Size: CSV format, approximately 101,766 rows and 50 columns.
+**Questions the product answers:**
 
-Proposed Ingestion Plan:
+1. How do length of stay (`time_in_hospital`) and treatment volume (`num_medications`, `num_procedures`) correlate with the likelihood of readmission?
+2. Do patients whose diabetic medications changed during the stay have higher or lower readmission rates than those on a steady regimen?
+3. How do primary diagnoses (`diag_1`) and HbA1c results (`A1Cresult`) affect readmission urgency (<30 days vs. >30 days)?
 
-Upload diabetic_data.csv to a secure course Google Cloud Storage bucket (e.g., gs://[project-id]-raw-data/healthcare/).
+> The current build (P2–P3) fully implements **Question 1**. Questions 2 and 3 are supported by fields already carried in the curated layer (`medication_changed`, `a1c_result`) and are planned for future work.
 
-Use the bq load command-line tool with --autodetect to ingest the CSV from Cloud Storage into a dedicated BigQuery dataset as a native table.
+## Data Source
 
-Query the resulting BigQuery table for P1-P4 modeling.
+| | |
+|---|---|
+| **Dataset** | Diabetes 130-US Hospitals for Years 1999–2008 (UCI Machine Learning Repository) |
+| **File** | `diabetic_data.csv` |
+| **Size** | ~101,766 rows × 50 columns in the original file (one row per hospital encounter) |
+| **Loaded rows** | 101,710 rows in the BigQuery source table (see [Data Quality](#data-quality--validation)) |
+| **Grain** | One row = one hospital encounter (`encounter_id`) |
 
-5. Quick source profile 
-Proposed questionNeeded fields or conceptsCandidate source object(s)Why the source appears sufficientGap or assumption to test in P1Q1: Resources vs ReadmissionHospital days, medications, procedures, readmission statusdiabetic_data.csvContains precise numerical tracking of time_in_hospital, num_medications, num_procedures, and readmitted status per encounter.Need to test the distribution of readmissions to see if the dataset is heavily skewed toward non-readmitted patients.Q2: Impact of Med ChangesMedication adjustments, specific drugs, readmission ratesdiabetic_data.csvContains a boolean change column alongside specific dosage statuses (Up, Down, Steady) for 24 different diabetes medications.Need to verify if the change flag indicates dosage adjustments or completely new prescriptions.Q3: Diagnoses and LabsDiagnoses, lab results, readmission timelinediabetic_data.csvContains primary ICD-9 diagnosis codes (diag_1) and specific categorical HbA1c result classifications (A1Cresult).Determine the percentage of missing or unmeasured A1C results across all hospital encounters. 
+The CSV is excluded from version control (`.gitignore`). Download the dataset from UCI and place it at `data/diabetic_data.csv` if you need a local copy.
 
-Q3: Sentiment and Gas Prices 
-Climate opinion, gas prices, EV registrations 
-EV_Data_2.csv 
-Contains worried, regulate, gasoline_price_per_gallon, and EV Registrations. 
-Determine if opinion metrics shift year-over-year or if they are static snapshots applied across all years. 
+## Architecture
 
-7. Feasibility risks and response 
-Risk 1: High Cardinality in Diagnosis Codes. The diag_1 through diag_3 columns contain hundreds of specific ICD-9 codes which may overcomplicate grouping and modeling. Response: I will group ICD-9 codes into broader clinical categories (e.g., Circulatory, Respiratory, Digestive) during the P1 transformation phase. Fallback: Focus solely on diabetes-specific primary diagnoses and exclude secondary comorbidities.
+```
+ Source table                Raw                    Curated                      Serving
+┌───────────────┐    ┌─────────────────┐    ┌─────────────────────┐    ┌──────────────────────────┐
+│ Diabetics_Data│    │ healthcare_raw  │    │ healthcare_curated  │    │ healthcare_serving       │
+│ .diabetic_data│ ─► │ .diabetic_data  │ ─► │  • dim_patient      │ ─► │ .vw_readmission_drivers  │
+│ (BigQuery)    │    │ (1:1 copy)      │    │  • dim_admission    │    │ (aggregated view)        │
+└───────────────┘    └─────────────────┘    │  • fact_encounter   │    └──────────────────────────┘
+                                            └─────────────────────┘
+```
 
-Risk 2: Missing Values in Clinical Tests. Early profiling shows that specific lab columns like A1Cresult and max_glu_serum have a high volume of unmeasured instances. Response: I will treat "None" or "Not Measured" as a distinct, valid category rather than standard nulls, as the absence of a test is clinically relevant for hospital compliance. Fallback: Exclude these specific lab columns and focus strictly on general medication and procedure counts.
+- **Platform:** Google BigQuery (GCP project `hinsoukpo-project1`, location `US`)
+- **Language:** SQL
+- **Layers:** Source → Raw → Curated (star schema) → Serving
 
-9. First P1 decision 
-Determining the primary fact grain. I need to decide whether the analytical model should focus on the individual patient level (patient_nbr) or the specific hospital encounter level (encounter_id) as the primary grain for measuring readmission events, since patients can have multiple encounters.
+## Data Model
 
-Schema Facts:
+### Curated layer (`healthcare_curated`)
 
-The diabetic_data.csv file contains 50 columns.
+| Table | Grain | Notes |
+|---|---|---|
+| `fact_encounter` | One row per hospital encounter | Measures: `time_in_hospital_days`, `num_medications`, `num_lab_procedures`, `num_procedures`. Also carries `max_glu_serum`, `a1c_result`, `medication_changed`, `readmitted`, and `is_eligible_for_readmission`. |
+| `dim_patient` | One row per patient demographic snapshot | Surrogate `patient_key` (MD5 of `patient_nbr`, race, gender, age bracket, weight bracket). Includes SCD-style columns (`effective_from`, `effective_to`, `is_current`). Keeps `patient_nbr` out of the fact table. |
+| `dim_admission` | One row per admission type / discharge disposition / admission source combination | Surrogate `admission_key`. Includes the `is_eligible_for_readmission` flag. |
 
-Identifiers (encounter_id, patient_nbr) are distinct integers, while categorical variables (race, gender) are strings.
+### Key transformation rules
 
-Measures (time_in_hospital, num_lab_procedures, num_medications) are clean numeric types (INT64).
-Scale and Coverage:
+- `'?'` and NULL in demographics become `'Unknown'`.
+- `'None'` in `max_glu_serum` and `A1Cresult` becomes SQL `NULL`. An untested lab is treated as meaningful rather than as bad data.
+- The `change` column (`'Ch'` / `'No'`) becomes the boolean `medication_changed`.
+- Numeric measures are explicitly cast to `INT64`.
+- Expired and hospice discharges (`discharge_disposition_id` in 11, 13, 14, 19, 20, 21) are flagged as **ineligible for readmission**. This keeps the 1:1 encounter grain while allowing accurate readmission rates.
 
-Row count: 101,766 rows.
+### Serving layer (`healthcare_serving`)
 
-Identifiers: Tracks tens of thousands of unique patients across multiple encounters.
+**`vw_readmission_drivers`** has one row per readmission category (`<30`, `>30`, `NO`) with:
 
-Nulls: Core metrics such as hospital time, readmission status, and medication counts are heavily populated (0 nulls), though some categorical fields use '?' for unknown values which will need to be cleansed.
+| Column | Description |
+|---|---|
+| `readmitted` | Readmission category |
+| `encounter_count` | Number of encounters |
+| `avg_stay_duration` | Average hospital stay in days |
+| `avg_medications` | Average number of medications administered |
 
-Link to my repository: https://github.com/dagvie/SEIS732-data-product-
+## Repository Structure
 
-AI/tool accountability
+```
+project/
+├── README.md
+├── .gitignore
+├── data/
+│   └── diabetic_data.csv                  # source data (git-ignored)
+├── sql/
+│   ├── SEIS_732_P2_SQL_Query.sql          # Raw ingest, Curated build, acceptance checks
+│   ├── SEIS_732_P3_SQL_Query.sql          # Serving view, reconciliation, change-trace test
+│   └── test-query.sql                     # scratch query (not part of the pipeline)
+└── docs/
+    ├── P0_Diabetic_data.odt               # P0: proposal
+    ├── P1_Diabetic_Data.odt               # P1: source profile
+    ├── SEIS_732_P2-build.md               # P2 build note
+    ├── SEIS 732 P2 Build Note.docx
+    ├── SEIS_732_P3_Build_Note.docx
+    └── SEIS_732_P3_Build_Note_Final.docx  # final P2 and P3 build note
+```
 
-Gemini: Assisted with restructuring the P0 proposal headings, adapting the target persona to healthcare administrators, framing actionable clinical questions, and mapping the schema gaps for the diabetes dataset. 
+## Getting Started
+
+### Prerequisites
+
+- A Google Cloud project with BigQuery enabled
+- BigQuery **Data Editor** and **Job User** permissions
+- The UCI diabetes dataset loaded into BigQuery as `Diabetics_Data.diabetic_data` (US location). For example, upload the CSV to Cloud Storage and load it with `bq load --autodetect`.
+
+### Run order
+
+1. **Update project and dataset names.** The scripts reference `hinsoukpo-project1`. Replace it with your own project ID.
+2. **Build Raw and Curated layers:** run `sql/SEIS_732_P2_SQL_Query.sql`.
+   - Copies the source table into `healthcare_raw.diabetic_data`.
+   - Builds `dim_patient`, `dim_admission`, and `fact_encounter`.
+   - Runs acceptance checks, row-count reconciliation, and the expired/hospice investigation.
+3. **Build the Serving layer:** run `sql/SEIS_732_P3_SQL_Query.sql`.
+   - Creates `healthcare_serving.vw_readmission_drivers`.
+   - Runs the reconciliation check and the single-value change-trace test.
+
+All build statements use `CREATE OR REPLACE`, so the pipeline can be rerun safely.
+
+> ⚠️ **Heads-up:** the change-trace section of the P3 script (Steps D and G) rebuilds `fact_encounter` with a reduced column set. Rerun the Curated section of the P2 script afterward to restore the full fact table. Also replace the placeholder `encounter_id` (`123456`) with a real `<30` encounter before running the test. The build note used `28434240`.
+
+## Data Quality & Validation
+
+| Check | Expected | Result |
+|---|---|---|
+| Fact row count vs. Raw | 101,710 = 101,710 | ✅ Pass |
+| Distinct `encounter_id` in fact | = row count | ✅ Pass |
+| Null `patient_key` / orphan fact rows | 0 | ✅ Pass |
+| Invalid `readmitted` values | 0 (only `<30`, `>30`, `NO`) | ✅ Pass |
+| Raw → Serving reconciliation (`<30` cohort) | 11,352 encounters, 4.77 avg days | ✅ Exact match |
+| Idempotency (full rerun, unchanged input) | Identical metrics | ✅ Pass |
+| Change trace (stay 7 → 500 → 7 for one encounter) | Serving avg moves 4.77 → 4.81 → 4.77 | ✅ Pass |
+
+**Row counts:** Raw 101,710 · `fact_encounter` 101,710 · `dim_patient` 73,399 · `dim_admission` 474.
+
+**Row-count note:** the loaded table has 101,710 rows, 56 fewer than the 101,766 in the original dataset. `encounter_id` is 100% unique with zero nulls in the loaded table. Reproducibility depends on keeping the source table in its current state.
+
+## Key Findings
+
+- **Expired/hospice discharges matter.** 2,423 of 101,710 encounters (2.38%) ended in death or hospice and cannot result in a readmission. Excluding them moves the **<30-day readmission rate from 11.16% to 11.39%** (+0.23 percentage points).
+- **Stay length range:** 1 to 14 days, averaging 4.4 days.
+- **<30-day readmission cohort:** 11,352 encounters, averaging **4.77 hospital days** and **16.9 medications**.
+
+## Limitations & Future Work
+
+- ICD-9 diagnosis codes (`diag_1`–`diag_3`) are not yet grouped into clinical categories (circulatory, respiratory, and so on), which limits Question 3.
+- `dim_patient` reflects a single snapshot, not an incremental Type 2 SCD merge.
+- Planned: a diagnosis-grouping dimension, serving views for the medication-change and HbA1c questions, and an interactive dashboard.
+
+## Documentation
+
+- [`docs/SEIS_732_P2-build.md`](docs/SEIS_732_P2-build.md): P2 build note covering ingestion, curation, acceptance checks, and reproducibility
+- [`docs/SEIS_732_P3_Build_Note_Final.docx`](docs/SEIS_732_P3_Build_Note_Final.docx): final build note covering the serving layer, quality check, lineage, and change trace
+
+## Author & Acknowledgments
+
+**Hinsoukpo Dagan**: SEIS 732 Data Warehousing
+Repository: <https://github.com/dagvie/SEIS732-data-product->
+
+**Data:** Strack, B., et al. (2014). *Impact of HbA1c Measurement on Hospital Readmission Rates: Analysis of 70,000 Clinical Database Patient Records.* BioMed Research International. Dataset available from the UCI Machine Learning Repository.
+
+**AI/tool accountability:** Gemini assisted with drafting the proposal structure and the BigQuery SQL scripts. All SQL was executed and verified independently in BigQuery.
