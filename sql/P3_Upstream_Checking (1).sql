@@ -13,4 +13,4 @@ SELECT
   encounter_count AS observed_encounter_count,
   avg_stay_duration AS observed_avg_stay_duration
 FROM `hinsoukpo-project1.healthcare_serving.vw_readmission_drivers`
-WHERE readmitted = '<30';
+WHERE readmitted = '<30'; 
